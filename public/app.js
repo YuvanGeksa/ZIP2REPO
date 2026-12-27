@@ -407,8 +407,32 @@ $('more').addEventListener('click', () => run(async () => { repoPage++; await ge
 
 $('conn').addEventListener('click', async () => {
   if (!user) {
-    say('Menghubungkan ke GitHub…', 'curious');
-    location.href = '/api/auth?action=login';
+    const button = $('conn');
+    button.disabled = true;
+    say('Menyiapkan koneksi GitHub…', 'curious');
+    try {
+      const response = await fetch('/api/auth?action=login', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store'
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.authorizationUrl || !result.state) {
+        throw new Error(result.error || 'Tidak bisa memulai koneksi GitHub. Coba lagi.');
+      }
+
+      const authorizationUrl = new URL(result.authorizationUrl);
+      if (authorizationUrl.origin !== 'https://github.com' || authorizationUrl.pathname !== '/login/oauth/authorize') {
+        throw new Error('Alamat autentikasi GitHub tidak valid.');
+      }
+      sessionStorage.setItem('zip2repo.oauth.state.v1', result.state);
+      say('Membuka GitHub…', 'curious');
+      location.assign(authorizationUrl.href);
+    } catch (error) {
+      button.disabled = false;
+      say(error instanceof Error ? error.message : 'Koneksi GitHub gagal.', 'sad');
+      toast(error instanceof Error ? error.message : 'Koneksi GitHub gagal.', true);
+    }
     return;
   }
   if (!confirm(`Putuskan akun GitHub @${user} dari ZIP2REPO?`)) return;
