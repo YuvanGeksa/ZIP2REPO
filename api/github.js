@@ -202,9 +202,12 @@ export default async function handler(req, res) {
     // Git References endpoint's path handling for branch names.
     const referencePath = `${repository}/git/ref/heads/${encodePath(body.branch)}`;
     let currentHead;
+    let baseTree;
     try {
       const branchInfo = await github(`${repository}/branches/${encodeURIComponent(body.branch)}`);
       currentHead = branchInfo.commit?.sha;
+      // The branch response already includes the tree SHA.
+      baseTree = branchInfo.commit?.commit?.tree?.sha;
     } catch (error) {
       // Keep the Git References endpoint as a compatibility fallback (notably
       // for branch names containing slashes on API gateways that reject %2F).
@@ -215,7 +218,9 @@ export default async function handler(req, res) {
     if (!currentHead) {
       throw new HttpError(404, `Branch "${body.branch}" tidak mengembalikan commit SHA. Pastikan branch memiliki commit.`);
     }
-    const baseTree = (await github(`${repository}/git/commits/${currentHead}`)).tree?.sha;
+    // Only look up the commit when the branch response had no tree SHA.
+    // The path MUST include `${repository}`; without it GitHub returns 404.
+    baseTree ||= (await github(`${repository}/git/commits/${currentHead}`)).tree?.sha;
     if (!baseTree) throw new HttpError(502, 'GitHub tidak mengembalikan tree branch yang valid.');
     const tree = await github(`${repository}/git/trees/${baseTree}?recursive=1`);
     if (tree.truncated) throw new HttpError(413, 'Repository terlalu besar untuk diperiksa dengan aman.');
