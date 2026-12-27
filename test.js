@@ -117,12 +117,12 @@ globalThis.fetch = async (url, options = {}) => {
   githubCalls.push({ pathname, method, body: options.body ? JSON.parse(options.body) : null });
 
   if (pathname.endsWith('/user')) return jsonResponse({ login: 'tester' });
-  if (pathname.endsWith('/branches/main') && method === 'GET') {
+  if (pathname === '/repos/owner/repo/branches/main' && method === 'GET') {
     return forceBranchRefFallback
       ? jsonResponse({ message: 'Not Found' }, 404)
       : jsonResponse({ name: 'main', commit: { sha: githubHead } });
   }
-  if (pathname.endsWith('/git/ref/heads/main') || pathname.endsWith('/git/refs/heads/main')) {
+  if (pathname === '/repos/owner/repo/git/ref/heads/main' || pathname === '/repos/owner/repo/git/refs/heads/main') {
     if (method === 'PATCH') {
       const body = JSON.parse(options.body);
       assert.equal(body.force, false, 'branch update must never force push');
@@ -131,9 +131,9 @@ globalThis.fetch = async (url, options = {}) => {
     }
     return jsonResponse({ object: { sha: githubHead } });
   }
-  if (pathname.endsWith('/git/commits/h1')) return jsonResponse({ sha: 'h1', tree: { sha: 'tree-base' }, parents: [] });
-  if (pathname.endsWith('/git/commits/c1')) return jsonResponse({ sha: 'c1', tree: { sha: 'tree-new' }, parents: [{ sha: 'h1' }] });
-  if (pathname.endsWith('/git/trees/tree-base')) return jsonResponse({
+  if (pathname === '/repos/owner/repo/git/commits/h1') return jsonResponse({ sha: 'h1', tree: { sha: 'tree-base' }, parents: [] });
+  if (pathname === '/repos/owner/repo/git/commits/c1') return jsonResponse({ sha: 'c1', tree: { sha: 'tree-new' }, parents: [{ sha: 'h1' }] });
+  if (pathname === '/repos/owner/repo/git/trees/tree-base') return jsonResponse({
     truncated: false,
     tree: [
       { path: 'conflict.txt', type: 'blob', mode: '100644' },
@@ -141,12 +141,12 @@ globalThis.fetch = async (url, options = {}) => {
       { path: 'docs/readme.md', type: 'blob', mode: '100644' }
     ]
   });
-  if (pathname.endsWith('/git/blobs') && method === 'POST') {
+  if (pathname === '/repos/owner/repo/git/blobs' && method === 'POST') {
     blobSequence++;
     return jsonResponse({ sha: blobSequence.toString(16).padStart(40, '0') });
   }
-  if (pathname.endsWith('/git/trees') && method === 'POST') return jsonResponse({ sha: 'tree-new' });
-  if (pathname.endsWith('/git/commits') && method === 'POST') return jsonResponse({ sha: 'c1', html_url: 'https://github.com/owner/repo/commit/c1' });
+  if (pathname === '/repos/owner/repo/git/trees' && method === 'POST') return jsonResponse({ sha: 'tree-new' });
+  if (pathname === '/repos/owner/repo/git/commits' && method === 'POST') return jsonResponse({ sha: 'c1', html_url: 'https://github.com/owner/repo/commit/c1' });
   return jsonResponse({ message: `Unexpected mock route ${method} ${pathname}` }, 404);
 };
 
@@ -258,8 +258,14 @@ const published = await callGithub({ op: 'publish', body: {
 assert.equal(published.status, 200);
 assert.deepEqual(published.output, { sha: 'c1', url: 'https://github.com/owner/repo/commit/c1', count: 1 });
 assert.equal(githubHead, 'c1', 'mock HEAD must advance after publish');
-assert.ok(githubCalls.some(call => call.method === 'PATCH' && call.body.force === false));
-console.log('GitHub API validation, signed uploads, cumulative limits, conflict, commit and verification tests: OK');
+assert.ok(githubCalls.some(call => call.method === 'PATCH' && call.pathname === '/repos/owner/repo/git/refs/heads/main' && call.body.force === false), 'publish must update the fully-qualified repository ref endpoint');
+for (const call of githubCalls.filter(call => call.pathname.startsWith('/git/'))) {
+  assert.fail(`GitHub Git API request is missing the repository prefix: ${call.method} ${call.pathname}`);
+}
+assert.ok(githubCalls.some(call => call.method === 'GET' && call.pathname === '/repos/owner/repo/git/commits/h1'), 'inspect must read the commit using the repository-qualified endpoint');
+assert.ok(githubCalls.some(call => call.method === 'GET' && call.pathname === '/repos/owner/repo/git/trees/tree-base'), 'inspect must read the tree using the repository-qualified endpoint');
+assert.ok(githubCalls.some(call => call.method === 'GET' && call.pathname === '/repos/owner/repo/git/commits/c1'), 'publish must verify the created commit using the repository-qualified endpoint');
+console.log('GitHub API validation, repository-qualified Git endpoints, signed uploads, cumulative limits, conflict, commit and verification tests: OK');
 
 const { default: chat } = await import('./api/chat.js');
 const ask = async ({ method = 'POST', origin = process.env.APP_URL, cookieValue = sessionCookie, body = { messages: [{ role: 'user', content: 'hai' }] } } = {}) => {
