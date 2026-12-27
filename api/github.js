@@ -215,9 +215,9 @@ export default async function handler(req, res) {
     if (!currentHead) {
       throw new HttpError(404, `Branch "${body.branch}" tidak mengembalikan commit SHA. Pastikan branch memiliki commit.`);
     }
-    const baseTree = (await github(`/git/commits/${currentHead}`)).tree?.sha;
+    const baseTree = (await github(`${repository}/git/commits/${currentHead}`)).tree?.sha;
     if (!baseTree) throw new HttpError(502, 'GitHub tidak mengembalikan tree branch yang valid.');
-    const tree = await github(`/git/trees/${baseTree}?recursive=1`);
+    const tree = await github(`${repository}/git/trees/${baseTree}?recursive=1`);
     if (tree.truncated) throw new HttpError(413, 'Repository terlalu besar untuk diperiksa dengan aman.');
     const existing = new Map((tree.tree || []).map(entry => [entry.path, entry]));
 
@@ -262,9 +262,9 @@ export default async function handler(req, res) {
     });
     if (!commit.sha) throw new HttpError(502, 'GitHub gagal membuat commit.');
 
-    await github(`/git/refs/heads/${encodePath(body.branch)}`, 'PATCH', { sha: commit.sha, force: false });
+    await github(`${repository}/git/refs/heads/${encodePath(body.branch)}`, 'PATCH', { sha: commit.sha, force: false });
     const latestHead = (await github(referencePath)).object?.sha;
-    const verifiedCommit = await github(`/git/commits/${commit.sha}`);
+    const verifiedCommit = await github(`${repository}/git/commits/${commit.sha}`);
     if (latestHead !== commit.sha || verifiedCommit.tree?.sha !== newTree.sha || verifiedCommit.parents?.[0]?.sha !== currentHead) {
       throw new HttpError(502, `Commit ${commit.sha} dibuat, tetapi verifikasi branch tidak lengkap. Periksa GitHub sebelum mencoba ulang.`);
     }
