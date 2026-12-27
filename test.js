@@ -8,6 +8,8 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const MB = 1024 * 1024;
 process.env.SESSION_SECRET = 'test-session-secret-that-is-at-least-32-chars';
 process.env.APP_URL = 'https://zip2repo.test';
+process.env.GITHUB_CLIENT_ID = 'test-github-client-id';
+process.env.GITHUB_CLIENT_SECRET = 'test-github-client-secret';
 
 const { seal, open, cookie } = await import('./api/_session.js');
 const validSession = { t: 'github-test-token', exp: Date.now() + 60_000 };
@@ -19,6 +21,83 @@ assert.match(cookie('s', 'value', 30), /HttpOnly/);
 assert.match(cookie('s', 'value', 30), /Secure/);
 assert.match(cookie('s', 'value', 30), /SameSite=Lax/);
 console.log('Session encryption and cookie tests: OK');
+
+// OAuth flow: state is bound to the initiating tab and signed by the server,
+// so the external GitHub redirect no longer depends on a round-trip state cookie.
+const { default: auth } = await import('./api/auth.js');
+function authResponse() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: undefined,
+    setHeader(name, value) { this.headers[name] = value; return this; },
+    status(code) { this.statusCode = code; return this; },
+    json(value) { this.body = value; return this; },
+    send(value) { this.body = value; return this; },
+    end() { this.ended = true; return this; }
+  };
+}
+const loginResponse = authResponse();
+await auth({ method: 'GET', query: { action: 'login' }, headers: {} }, loginResponse);
+assert.equal(loginResponse.statusCode, 200, 'OAuth login endpoint should return its authorization URL');
+assert.ok(loginResponse.body.authorizationUrl.startsWith('https://github.com/login/oauth/authorize?'));
+const authorizationUrl = new URL(loginResponse.body.authorizationUrl);
+assert.equal(authorizationUrl.searchParams.get('redirect_uri'), `${process.env.APP_URL}/api/auth`);
+const oauthState = loginResponse.body.state;
+assert.equal(authorizationUrl.searchParams.get('state'), oauthState);
+assert.ok(!loginResponse.headers['Set-Cookie'], 'OAuth state must not rely on a cross-site cookie');
+
+const bridgeResponse = authResponse();
+await auth({ method: 'GET', query: { code: 'oauth-code', state: oauthState }, headers: {} }, bridgeResponse);
+assert.equal(bridgeResponse.statusCode, 200, 'OAuth callback should serve the same-origin verification bridge');
+assert.match(bridgeResponse.body, /oauth-callback\.js/);
+assert.match(bridgeResponse.headers['Content-Security-Policy'], /connect-src 'self'/, 'callback bridge must allow its same-origin verification POST');
+
+let exchangeCalls = 0;
+globalThis.fetch = async (url, options = {}) => {
+  assert.equal(url, 'https://github.com/login/oauth/access_token');
+  assert.equal(options.method, 'POST');
+  const payload = JSON.parse(options.body);
+  assert.equal(payload.code, 'oauth-code');
+  assert.equal(payload.redirect_uri, `${process.env.APP_URL}/api/auth`);
+  exchangeCalls++;
+  return { ok: true, json: async () => ({ access_token: 'oauth-test-access-token' }) };
+};
+const mismatchResponse = authResponse();
+await auth({
+  method: 'POST', query: { action: 'callback' }, headers: { origin: process.env.APP_URL },
+  body: { code: 'oauth-code', state: oauthState, browserState: `${oauthState}x` }
+}, mismatchResponse);
+assert.equal(mismatchResponse.statusCode, 400, 'OAuth callback must reject a state not stored by the initiating tab');
+assert.equal(exchangeCalls, 0, 'invalid browser state must be rejected before token exchange');
+
+const badSignature = `${oauthState.slice(0, -1)}${oauthState.endsWith('A') ? 'B' : 'A'}`;
+const tamperedResponse = authResponse();
+await auth({
+  method: 'POST', query: { action: 'callback' }, headers: { origin: process.env.APP_URL },
+  body: { code: 'oauth-code', state: badSignature, browserState: badSignature }
+}, tamperedResponse);
+assert.equal(tamperedResponse.statusCode, 400, 'OAuth callback must reject a tampered signed state');
+assert.equal(exchangeCalls, 0);
+
+const originResponse = authResponse();
+await auth({
+  method: 'POST', query: { action: 'callback' }, headers: { origin: 'https://attacker.example' },
+  body: { code: 'oauth-code', state: oauthState, browserState: oauthState }
+}, originResponse);
+assert.equal(originResponse.statusCode, 403, 'OAuth token exchange must be same-origin only');
+assert.equal(exchangeCalls, 0);
+
+const completedResponse = authResponse();
+await auth({
+  method: 'POST', query: { action: 'callback' }, headers: { origin: process.env.APP_URL },
+  body: { code: 'oauth-code', state: oauthState, browserState: oauthState }
+}, completedResponse);
+assert.equal(completedResponse.statusCode, 200, 'valid OAuth callback should create a session');
+assert.deepEqual(completedResponse.body, { ok: true });
+assert.match(completedResponse.headers['Set-Cookie'], /^s=/, 'OAuth callback should set the encrypted session cookie');
+assert.equal(exchangeCalls, 1);
+console.log('GitHub OAuth state, callback bridge, origin and session tests: OK');
 
 const { default: github } = await import('./api/github.js');
 let githubHead = 'h1';
@@ -250,7 +329,7 @@ console.log('Clawd PNG, manifest and animation frame tests: OK');
 
 // UI wiring: every ID referenced by the application scripts must exist in the HTML.
 const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
-const scripts = ['app.js', 'mascot.js', 'chat.js'].map(file => fs.readFileSync(path.join(root, 'public', file), 'utf8')).join('\n');
+const scripts = ['app.js', 'mascot.js', 'chat.js', 'oauth-callback.js'].map(file => fs.readFileSync(path.join(root, 'public', file), 'utf8')).join('\n');
 const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
 const referencedIds = new Set([...scripts.matchAll(/\$\('([^']+)'\)/g)].map(match => match[1]));
 for (const id of referencedIds) assert.ok(ids.has(id), `Script references missing HTML id: ${id}`);
@@ -266,6 +345,9 @@ const vercel = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'
 assert.ok(vercel.functions['api/github.js']);
 assert.ok(vercel.functions['api/chat.js']);
 assert.ok(vercel.functions['api/auth.js']);
+assert.match(fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8'), /zip2repo\.oauth\.state\.v1/);
+assert.match(fs.readFileSync(path.join(root, 'public', 'oauth-callback.js'), 'utf8'), /browserState/);
+assert.ok(!fs.readFileSync(path.join(root, 'lib', 'config.js'), 'utf8').match(/AQ\.[A-Za-z0-9_-]{20,}/), 'Gemini API keys must not be hardcoded in source');
 console.log('UI wiring, responsive stylesheet and deployment configuration tests: OK');
 
 console.log('\nAll automated tests passed. External GitHub/Gemini/Vercel integration is not covered by mocks.');
