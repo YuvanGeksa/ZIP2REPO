@@ -101,6 +101,7 @@ console.log('GitHub OAuth state, callback bridge, origin and session tests: OK')
 
 const { default: github } = await import('./api/github.js');
 let githubHead = 'h1';
+let forceBranchRefFallback = false;
 let blobSequence = 0;
 const githubCalls = [];
 const jsonResponse = (data, status = 200, headers = {}) => ({
@@ -116,6 +117,11 @@ globalThis.fetch = async (url, options = {}) => {
   githubCalls.push({ pathname, method, body: options.body ? JSON.parse(options.body) : null });
 
   if (pathname.endsWith('/user')) return jsonResponse({ login: 'tester' });
+  if (pathname.endsWith('/branches/main') && method === 'GET') {
+    return forceBranchRefFallback
+      ? jsonResponse({ message: 'Not Found' }, 404)
+      : jsonResponse({ name: 'main', commit: { sha: githubHead } });
+  }
   if (pathname.endsWith('/git/ref/heads/main') || pathname.endsWith('/git/refs/heads/main')) {
     if (method === 'PATCH') {
       const body = JSON.parse(options.body);
@@ -167,8 +173,23 @@ const inspect = await callGithub({
   body: { repo: 'owner/repo', branch: 'main', paths: ['conflict.txt', 'new/nested.txt'] }
 });
 assert.equal(inspect.status, 200);
+assert.ok(githubCalls.some(call => call.method === 'GET' && call.pathname === '/repos/owner/repo/branches/main'), 'inspect should resolve branch HEAD through the branches endpoint');
 assert.deepEqual(inspect.output.conflicts, ['conflict.txt']);
 assert.deepEqual(inspect.output.fatal, []);
+forceBranchRefFallback = true;
+const fallbackInspect = await callGithub({
+  op: 'inspect',
+  body: { repo: 'owner/repo', branch: 'main', paths: ['new/fallback.txt'] }
+});
+forceBranchRefFallback = false;
+assert.equal(fallbackInspect.status, 200, 'inspect should fall back to Git References if the branches endpoint returns 404');
+assert.ok(githubCalls.some(call => call.method === 'GET' && call.pathname === '/repos/owner/repo/git/ref/heads/main'), 'fallback should use the Git References endpoint');
+const missingBranch = await callGithub({
+  op: 'inspect',
+  body: { repo: 'owner/repo', branch: 'missing-branch', paths: ['new/file.txt'] }
+});
+assert.equal(missingBranch.status, 404);
+assert.match(missingBranch.output.error, /GET \/repos\/owner\/repo\/git\/ref\/heads\/missing-branch/, '404 should identify the GitHub API endpoint that failed');
 assert.equal((await callGithub({ op: 'inspect', body: { repo: 'owner/repo', branch: 'main', paths: ['../escape.txt'] } })).status, 400);
 assert.equal((await callGithub({ op: 'inspect', body: { repo: 'owner/repo', branch: 'main', paths: ['conflict.txt/child'] } })).output.fatal[0], 'conflict.txt/child');
 
