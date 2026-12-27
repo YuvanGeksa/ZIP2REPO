@@ -109,11 +109,15 @@ export default async function handler(req, res) {
       const errors = {
         401: 'Sesi GitHub tidak berlaku. Hubungkan ulang akunmu.',
         403: 'Akun GitHub tidak memiliki izin untuk tindakan ini.',
-        404: 'Repository atau branch tidak ditemukan. Repository kosong perlu memiliki commit awal.',
+        404: 'Resource tidak ditemukan di GitHub.',
         409: 'Repository berubah saat proses berlangsung. Periksa konflik kembali.',
         422: 'GitHub menolak perubahan. Branch mungkin dilindungi atau sudah berubah.'
       };
-      throw new HttpError(response.status, errors[response.status] || 'GitHub sedang bermasalah. Coba lagi.');
+      const summary = errors[response.status] || 'GitHub sedang bermasalah. Coba lagi.';
+      const detail = typeof data.message === 'string' && data.message.trim() ? data.message.trim() : 'Tidak ada detail dari GitHub.';
+      // Include the exact GitHub API operation so a 404 from a tree/commit/blob
+      // cannot be misreported as an empty repository or a missing branch.
+      throw new HttpError(response.status, `${summary} (${method} ${path}: ${detail})`);
     };
 
     if (operation === 'me' && !isPost) {
@@ -193,9 +197,24 @@ export default async function handler(req, res) {
       throw new HttpError(400, 'Daftar path tidak valid. Maksimal 500 file.');
     }
 
-    const referencePath = `/git/ref/heads/${encodePath(body.branch)}`;
-    const currentHead = (await github(referencePath)).object?.sha;
-    if (!currentHead) throw new HttpError(404, 'Branch tujuan tidak ditemukan atau repository belum memiliki commit awal.');
+    // Resolve the selected branch through the Branches REST endpoint first.
+    // Its response exposes commit.sha directly and avoids depending on the
+    // Git References endpoint's path handling for branch names.
+    const referencePath = `${repository}/git/ref/heads/${encodePath(body.branch)}`;
+    let currentHead;
+    try {
+      const branchInfo = await github(`${repository}/branches/${encodeURIComponent(body.branch)}`);
+      currentHead = branchInfo.commit?.sha;
+    } catch (error) {
+      // Keep the Git References endpoint as a compatibility fallback (notably
+      // for branch names containing slashes on API gateways that reject %2F).
+      if (error.status !== 404) throw error;
+      const reference = await github(referencePath);
+      currentHead = reference.object?.sha;
+    }
+    if (!currentHead) {
+      throw new HttpError(404, `Branch "${body.branch}" tidak mengembalikan commit SHA. Pastikan branch memiliki commit.`);
+    }
     const baseTree = (await github(`/git/commits/${currentHead}`)).tree?.sha;
     if (!baseTree) throw new HttpError(502, 'GitHub tidak mengembalikan tree branch yang valid.');
     const tree = await github(`/git/trees/${baseTree}?recursive=1`);
