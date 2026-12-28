@@ -148,7 +148,10 @@ export default async function handler(req, res) {
       const params = new URLSearchParams({
         client_id: clientId,
         state: stateToken,
-        scope: 'repo',
+
+        // Required for GitHub Actions workflow files.
+        scope: 'repo workflow',
+
         redirect_uri: `${appUrl}/api/auth`
       });
       res.setHeader('Cache-Control', 'no-store, max-age=0');
