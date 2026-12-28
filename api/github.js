@@ -96,6 +96,7 @@ export default async function handler(req, res) {
         headers: {
           Authorization: `Bearer ${session.t}`,
           Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
           'X-GitHub-Api-Version': '2022-11-28',
           'User-Agent': 'ZIP2REPO'
         },
@@ -113,7 +114,24 @@ export default async function handler(req, res) {
         409: 'Repository berubah saat proses berlangsung. Periksa konflik kembali.',
         422: 'GitHub menolak perubahan. Branch mungkin dilindungi atau sudah berubah.'
       };
-      const summary = errors[response.status] || 'GitHub sedang bermasalah. Coba lagi.';
+
+      let summary = errors[response.status] || 'GitHub sedang bermasalah. Coba lagi.';
+
+      const containsWorkflow = Array.isArray(body.files) &&
+        body.files.some(file =>
+          typeof file?.path === 'string' &&
+          file.path.startsWith('.github/workflows/')
+        );
+
+      if (
+        containsWorkflow &&
+        method === 'POST' &&
+        path === `${repository}/git/trees` &&
+        [403, 404].includes(response.status)
+      ) {
+        summary = 'GitHub menolak pembuatan Git Tree yang berisi workflow. Hubungkan ulang GitHub dan setujui izin OAuth repo serta workflow.';
+      }
+
       const detail = typeof data.message === 'string' && data.message.trim() ? data.message.trim() : 'Tidak ada detail dari GitHub.';
       // Include the exact GitHub API operation so a 404 from a tree/commit/blob
       // cannot be misreported as an empty repository or a missing branch.
